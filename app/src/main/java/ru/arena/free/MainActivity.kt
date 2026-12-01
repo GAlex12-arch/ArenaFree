@@ -91,12 +91,12 @@ fun ArenaScreen(store: BookingStore) {
 
         LazyVerticalGrid(columns = GridCells.Fixed(7),
             modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
-            items(listOf("Пн","Вт","Ср","Чт","Пт","Сб","Вс")) { d ->
+            gridItems(listOf("Пн","Вт","Ср","Чт","Пт","Сб","Вс")) { d ->
                 Box(Modifier.padding(4.dp), contentAlignment = Alignment.Center) {
                     Text(d, fontSize = 12.sp, color = Color.Gray)
                 }
             }
-            items((0 until firstWeekday).map { null }) { }
+            gridItems((0 until firstWeekday).map { null }) { }
             gridItems(daysInMonth) { date ->
                 val free = freeSlotsFor(date, bookings)
                 val isPast = date.isBefore(today)
