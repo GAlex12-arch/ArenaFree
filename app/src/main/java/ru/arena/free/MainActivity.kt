@@ -298,7 +298,7 @@ fun ArenaApp(
                         chosenHour = null
                         name = ""
                         selectedDay = null
-                                                                  ) { Text("Забронировать") }
+                      ) { Text("Забронировать") }
             },
             dismissButton = {
                 OutlinedButton(onClick = { selectedDay = null }) { Text("Закрыть") }
