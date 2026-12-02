@@ -4,7 +4,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-android {
+android {    signingConfigs {
+        create("debug") {
+            storeFile = file("../debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
     namespace = "ru.arena.free"
     compileSdk = 35
     defaultConfig {
