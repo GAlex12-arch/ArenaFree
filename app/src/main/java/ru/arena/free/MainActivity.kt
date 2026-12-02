@@ -3,6 +3,7 @@ package ru.arena.free
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,7 +54,6 @@ import java.time.ZoneId
 class MainActivity : AppCompatActivity() {
 
     private val RC_SIGN_IN = 1001
-    private val PREFS_NAME = "arena_bookings"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,7 +73,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun startGoogleSignIn() {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestIdToken(CLIENT_ID)
             .requestScopes(CalendarScopes.CALENDAR_READONLY)
             .build()
         startActivityForResult(GoogleSignIn.getClient(this, gso).signInIntent, RC_SIGN_IN)
@@ -165,24 +163,23 @@ fun ArenaApp(
     var month by remember { mutableStateOf(YearMonth.now()) }
     var busyDays by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedDay by remember { mutableStateOf<LocalDate?>(null) }
+    var bookingTick by remember { mutableStateOf(0) } // триггер перерисовки после брони
 
     fun dayKey(date: LocalDate) = date.toString()
 
     fun isBooked(date: LocalDate, hour: Int) =
         prefs.getString("${dayKey(date)}|$hour", null) != null
 
-    fun isBusy(date: LocalDate) =
-        busyDays.contains(dayKey(date)) || (0..23).any { isBooked(date, it) }
-
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Заголовок месяца
+        val monthTitle = month.month
+            .getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale("ru"))
+            .replaceFirstChar { it.uppercase() } + " " + month.year
         Text(
-            text = month.format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy")
-                .java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale("ru")).let { "" }
-                .let { "" } + ""),
+            text = monthTitle,
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold
         )
@@ -225,6 +222,7 @@ fun ArenaApp(
                         contentAlignment = Alignment.Center
                     ) {
                         if (day != null) {
+                            val tick = bookingTick // подписка: после брони сетка перерисуется
                             val dateStr = dayKey(day)
                             val busy = busyDays.contains(dateStr) ||
                                     (9..21).any { isBooked(day, it) }
@@ -296,6 +294,7 @@ fun ArenaApp(
                         prefs.edit()
                             .putString("${day}|$chosenHour", name.trim())
                             .apply()
+                        bookingTick++ // мгновенно красим день в красный
                         chosenHour = null
                         name = ""
                         selectedDay = null
@@ -308,4 +307,6 @@ fun ArenaApp(
         )
     }
 }
+
+
 
