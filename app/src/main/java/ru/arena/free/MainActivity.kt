@@ -54,7 +54,7 @@ import java.time.ZoneId
 class MainActivity : AppCompatActivity() {
 
     // ВСТАВЬ СЮДА СВОЙ client_id из Google Cloud Console
-    private val CLIENT_ID = "Т317960661883-vo5eopmb4t0l9nam06fvt46l37eiev54.apps.googleusercontent.com"
+    private val CLIENT_ID = "317960661883-2uu075n7nukviqk5idb369aeo90ct8m2.apps.googleusercontent.com"
 
     private val RC_SIGN_IN = 1001
     private val PREFS_NAME = "arena_bookings"
@@ -77,7 +77,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun startGoogleSignIn() {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestIdToken(CLIENT_ID)
             .requestScopes(CalendarScopes.CALENDAR_READONLY)
             .build()
         startActivityForResult(GoogleSignIn.getClient(this, gso).signInIntent, RC_SIGN_IN)
@@ -98,12 +97,13 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Загрузка занятых дней из Google Календаря ----------
 
-    private fun loadCalendarEvents(onLoaded: (Set<String>) -> Unit) {
-        val account = GoogleSignIn.getLastSignedInAccount(this)
-        if (account?.account == null) {
-            Toast.makeText(this, "Сначала войдите в Google", Toast.LENGTH_SHORT).show()
-            return
-        }
+       private fun startGoogleSignIn() {
+        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestScopes(CalendarScopes.CALENDAR_READONLY)
+            .build()
+        startActivityForResult(GoogleSignIn.getClient(this, gso).signInIntent, RC_SIGN_IN)
+    }
+
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
