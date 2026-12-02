@@ -53,9 +53,6 @@ import java.time.ZoneId
 
 class MainActivity : AppCompatActivity() {
 
-    // ВСТАВЬ СЮДА СВОЙ client_id из Google Cloud Console
-    private val CLIENT_ID = "ТВОЙ_CLIENT_ID.apps.googleusercontent.com"
-
     private val RC_SIGN_IN = 1001
     private val PREFS_NAME = "arena_bookings"
 
