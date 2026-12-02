@@ -53,24 +53,12 @@ import java.time.ZoneId
 
 class MainActivity : AppCompatActivity() {
 
-    // ВСТАВЬ СЮДА СВОЙ client_id из Google Cloud Console
-    private val CLIENT_ID = "317960661883-2uu075n7nukviqk5idb369aeo90ct8m2.apps.googleusercontent.com"
-
     private val RC_SIGN_IN = 1001
     private val PREFS_NAME = "arena_bookings"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    ArenaApp(
-                        onLoginClick = { startGoogleSignIn() },
-                        loadBusyDays = { onLoaded -> loadCalendarEvents(onLoaded) }
-                    )
-                }
-            }
-        }
+        // ... твой код: setContent { ... } и остальное
     }
 
     // ---------- Вход через Google ----------
@@ -94,6 +82,66 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    // ---------- Загрузка занятых дней из Google Календаря ----------
+
+    private fun loadCalendarEvents(onLoaded: (Set<String>) -> Unit) {
+        val account = GoogleSignIn.getLastSignedInAccount(this)
+        if (account?.account == null) {
+            Toast.makeText(this, "Сначала войдите в Google", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val credential = GoogleAccountCredential.usingOAuth2(
+                    this@MainActivity,
+                    listOf(CalendarScopes.CALENDAR_READONLY)
+                ).apply { selectedAccount = account.account }
+
+                val service = Calendar.Builder(
+                    NetHttpTransport(),
+                    GsonFactory.getDefaultInstance(),
+                    credential
+                ).setApplicationName("ArenaFree").build()
+
+                val now = YearMonth.now()
+                val timeMin = now.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant()
+                val timeMax = now.plusMonths(1).atEndOfMonth()
+                    .atTime(23, 59).atZone(ZoneId.systemDefault()).toInstant()
+
+                val events = service.events().list("primary")
+                    .setTimeMin(com.google.api.client.util.DateTime(timeMin.toEpochMilli()))
+                    .setTimeMax(com.google.api.client.util.DateTime(timeMax.toEpochMilli()))
+                    .setSingleEvents(true)
+                    .setOrderBy("startTime")
+                    .setMaxResults(250)
+                    .execute()
+
+                val busyDays = mutableSetOf<String>()
+                for (event in events.items) {
+                    event.start?.let { start ->
+                        val dateTime = start.dateTime ?: start.date
+                        if (dateTime != null) {
+                            val day = Instant.ofEpochMilli(dateTime.value)
+                                .atZone(ZoneId.systemDefault())
+                                .toLocalDate()
+                                .toString()
+                            busyDays.add(day)
+                        }
+                    }
+                }
+
+                withContext(Dispatchers.Main) { onLoaded(busyDays) }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Ошибка календаря: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+}
+
 
     // ---------- Загрузка занятых дней из Google Календаря ----------
 
