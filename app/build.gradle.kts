@@ -1,29 +1,28 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "ru.arena.free"
-    compileSdk = 34
-
-    defaultConfig {
-        applicationId = "ru.arena.free"
-        minSdk = 26
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
-    }
+    compileSdk = 35
 
     signingConfigs {
         getByName("debug") {
-            // Keystore лежит в репозитории, SHA-1 от него зарегистрирован в Google Cloud Console.
-            // Иначе на CI каждый раз генерился бы новый debug-ключ и вход падал бы с ошибкой 10.
-            storeFile = file("debug.keystore")
+            storeFile = file("../debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+    }
+
+    defaultConfig {
+        applicationId = "ru.arena.free"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
     }
 
     buildTypes {
@@ -41,15 +40,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    kotlinOptions { jvmTarget = "17" }
+
     buildFeatures {
         compose = true
     }
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.14"
-    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -69,7 +65,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 
     // Вход через Google
-    implementation("com.google.android.gms:play-services-auth:21.2.0")
+    implementation("com.google.android.gms:play-services-auth:22.3.0")
 
     // Google Calendar API
     implementation("com.google.api-client:google-api-client-android:2.4.0")
