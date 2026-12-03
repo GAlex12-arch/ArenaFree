@@ -3,7 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-
 android {    signingConfigs {
         getByName("debug") {
             storeFile = file("../debug.keystore")
