@@ -287,7 +287,7 @@ fun ArenaApp(
                     }
                 }
             },
-                        confirmButton = {
+            confirmButton = {
                 Button(
                     enabled = chosenHour != null && name.isNotBlank(),
                     onClick = {
@@ -298,7 +298,8 @@ fun ArenaApp(
                         chosenHour = null
                         name = ""
                         selectedDay = null
-                      ) { Text("Забронировать") }
+                    }
+                ) { Text("Забронировать") }
             },
             dismissButton = {
                 OutlinedButton(onClick = { selectedDay = null }) { Text("Закрыть") }
