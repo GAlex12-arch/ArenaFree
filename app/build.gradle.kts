@@ -65,12 +65,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 
     // Вход через Google
-    implementation("com.google.android.gms:play-services-auth:22.3.0")
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
 
     // Google Calendar API
     implementation("com.google.api-client:google-api-client-android:2.4.0")
     implementation("com.google.api-client:google-api-client-gson:2.4.0")
-    implementation("com.google.apis:google-api-services-calendar:v3-rev20240514-2.0.0")
+    implementation("com.google.apis:google-api-services-calendar:v3-rev20251123-2.0.0")
 
     // Корутины
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
