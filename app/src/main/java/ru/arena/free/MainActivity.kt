@@ -1,5 +1,4 @@
 package ru.arena.free
-
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
