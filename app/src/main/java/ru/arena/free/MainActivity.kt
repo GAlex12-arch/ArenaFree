@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("Arena Free", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("сборка v11", fontSize = 11.sp, color = Color(0xFF757575))
+            Text("сборка v12", fontSize = 11.sp, color = Color(0xFF757575))
             Spacer(Modifier.height(16.dp))
 
             crashState.value?.let { crash ->
@@ -224,7 +224,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(8.dp))
                 }
 
-                // Отчёт об успешном обновлении
+                // Отчёт об успешном обновлении: видно, что запрос реально дошёл до Google
                 statusState.value?.let { message ->
                     Text(
                         message,
@@ -415,63 +415,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Список ID календарей, где у нас права владельца или редактора. */
-    private fun usableCalendarIds(calendar: Calendar): List<String> {
-        val list = calendar.calendarList().list().execute().items ?: emptyList()
-        return list
-            .filter { it.accessRole == "owner" || it.accessRole == "writer" }
-            .mapNotNull { it.id }
-    }
-
-    /** Интервал занятости события в миллисекундах: поддерживаем и обычные события,
-     *  и события на весь день. События «Свободен» пропускаем. */
-    private fun eventInterval(event: Event): Pair<Long, Long>? {
-        if (event.transparency == "transparent") return null // помечено «Свободен»
-        val startDt = event.start?.dateTime
-        if (startDt != null) {
-            val s = startDt.value
-            val e = event.end?.dateTime?.value ?: (s + 3_600_000L)
-            return if (e > s) s to e else null
-        }
-        // Событие на весь день
-        val d = event.start?.date ?: return null
-        val s = d.value
-        val e = event.end?.date?.value ?: (s + TimeUnit.DAYS.toMillis(1))
-        return if (e > s) s to e else null
-    }
-
-    /** Загружает события из одного календаря за период, со страницами. */
-    private fun fetchEvents(calendar: Calendar, id: String, from: Long, to: Long): List<Event> {
-        val result = mutableListOf<Event>()
-        var pageToken: String? = null
-        do {
-            val resp = calendar.events().list(id)
-                .setTimeMin(DateTime(from))
-                .setTimeMax(DateTime(to))
-                .setSingleEvents(true)
-                .setPageToken(pageToken)
-                .execute()
-            for (event in resp.items ?: emptyList()) result.add(event)
-            pageToken = resp.nextPageToken
-        } while (pageToken != null)
-        return result
+    /** Начало и конец события в миллисекундах.
+     *  Обычные события — по dateTime, события на весь день — по date. */
+    private fun eventBounds(event: Event): Pair<Long, Long>? {
+        val start = event.start?.dateTime?.value ?: event.start?.date?.value ?: return null
+        val end = event.end?.dateTime?.value ?: event.end?.date?.value ?: return null
+        return start to end
     }
 
     private fun refreshBusyDays(account: GoogleSignInAccount) {
         calendarCall(account, "Не удалось загрузить занятость") { calendar ->
-            // Считаем занятость не через freebusy, а по самим событиям:
-            // это работает даже если Google капризничает с запросами занятости
-            val ids = usableCalendarIds(calendar)
-
-            if (ids.isEmpty()) {
-                runOnUiThread {
-                    statusState.value = "Не найдено ни одного календаря с правами на запись — проверьте аккаунт"
-                }
-                daysBusy.value = nextDays(HORIZON_DAYS).associate { it.startOfDay to false }
-                return@calendarCall
-            }
-
-            // Границы окна: сегодня + 365 дней
+            // Читаем события только из основного календаря (primary)
             val cal = JCalendar.getInstance()
             cal.set(JCalendar.HOUR_OF_DAY, 0)
             cal.set(JCalendar.MINUTE, 0)
@@ -481,42 +435,40 @@ class MainActivity : ComponentActivity() {
             cal.add(JCalendar.DAY_OF_YEAR, HORIZON_DAYS)
             val to = cal.timeInMillis
 
+            var eventCount = 0
             val busyList = mutableListOf<Pair<Long, Long>>()
-            var totalEvents = 0
-            var skipped = 0
-
-            for (id in ids) {
-                try {
-                    val events = fetchEvents(calendar, id, from, to)
-                    for (event in events) {
-                        val interval = eventInterval(event)
-                        if (interval != null) {
-                            busyList.add(interval)
-                            totalEvents++
-                        }
-                    }
-                } catch (_: Exception) {
-                    skipped++ // сбойный календарь не мешает остальным
+            var pageToken: String? = null
+            do {
+                val page = calendar.events().list("primary")
+                    .setTimeMin(DateTime(from))
+                    .setTimeMax(DateTime(to))
+                    .setSingleEvents(true)
+                    .setOrderBy("startTime")
+                    .setPageToken(pageToken)
+                    .execute()
+                val items = page.items ?: emptyList()
+                for (event in items) {
+                    // События «Свободен» не занимают день
+                    if (event.transparency == "transparent") continue
+                    val bounds = eventBounds(event) ?: continue
+                    busyList.add(bounds)
                 }
-            }
+                eventCount += items.size
+                pageToken = page.nextPageToken
+            } while (pageToken != null)
 
             // Сопоставляем интервалы с днями
             val map = mutableMapOf<Long, Boolean>()
             for (cell in nextDays(HORIZON_DAYS)) {
                 val dayStart = cell.startOfDay
                 val dayEnd = dayStart + TimeUnit.DAYS.toMillis(1)
-                map[dayStart] = busyList.any { interval ->
-                    interval.first < dayEnd && interval.second > dayStart
-                }
+                map[dayStart] = busyList.any { (s, e) -> s < dayEnd && e > dayStart }
             }
             val busyDays = map.values.count { it }
 
             runOnUiThread {
-                statusState.value = buildString {
-                    append("События загружены: календарей учтено: ${ids.size}")
-                    if (skipped > 0) append(", пропущено: $skipped")
-                    append(", событий: $totalEvents, занятых дней: $busyDays")
-                }
+                statusState.value =
+                    "События загружены: календарей учтено: 1 (primary), событий: $eventCount, занятых дней: $busyDays"
             }
             daysBusy.value = map
         }
@@ -525,31 +477,30 @@ class MainActivity : ComponentActivity() {
     private fun loadBusyHours(account: GoogleSignInAccount, day: Long) {
         calendarCall(account, "Не удалось загрузить расписание") { calendar ->
             val dayEnd = day + TimeUnit.DAYS.toMillis(1)
-            val ids = usableCalendarIds(calendar)
-
             val busy = mutableSetOf<Int>()
-            for (id in ids) {
-                val events = try {
-                    fetchEvents(calendar, id, day, dayEnd)
-                } catch (_: Exception) {
-                    emptyList() // сбойный календарь не мешает остальным
-                }
-                for (event in events) {
-                    val interval = eventInterval(event) ?: continue
-                    val s = interval.first
-                    val e = interval.second
-                    if (e - s >= TimeUnit.DAYS.toMillis(1)) {
-                        // Событие на весь день — все часы считаем занятыми
-                        for (hour in 10..21) busy.add(hour)
-                    } else {
-                        for (hour in 10..21) {
-                            val hs = day + hour * 3_600_000L
-                            val he = hs + 3_600_000L
-                            if (s < he && e > hs) busy.add(hour)
-                        }
+
+            var pageToken: String? = null
+            do {
+                val page = calendar.events().list("primary")
+                    .setTimeMin(DateTime(day))
+                    .setTimeMax(DateTime(dayEnd))
+                    .setSingleEvents(true)
+                    .setOrderBy("startTime")
+                    .setPageToken(pageToken)
+                    .execute()
+                for (event in page.items ?: emptyList()) {
+                    if (event.transparency == "transparent") continue
+                    val bounds = eventBounds(event) ?: continue
+                    val (s, e) = bounds
+                    for (hour in 10..21) {
+                        val hs = day + hour * 3600_000L
+                        val he = hs + 3600_000L
+                        if (s < he && e > hs) busy.add(hour)
                     }
                 }
-            }
+                pageToken = page.nextPageToken
+            } while (pageToken != null)
+
             busyHours.value = busy
         }
     }
@@ -557,8 +508,8 @@ class MainActivity : ComponentActivity() {
     private fun book(account: GoogleSignInAccount, day: Long, hour: Int) {
         val name = nameState.value.trim()
         if (name.isBlank()) return
-        val start = day + hour * 3_600_000L
-        val end = start + 3_600_000L
+        val start = day + hour * 3600_000L
+        val end = start + 3600_000L
         val tz = TimeZone.getDefault().id
 
         calendarCall(account, "Не удалось забронировать") { calendar ->
