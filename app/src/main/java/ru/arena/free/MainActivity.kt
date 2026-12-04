@@ -351,8 +351,6 @@ class MainActivity : ComponentActivity() {
         val credential = GoogleAccountCredential.usingOAuth2(this, listOf(CALENDAR_SCOPE))
         credential.selectedAccount = acc
         val transport = NetHttpTransport()
-        transport.connectTimeout = 20_000
-        transport.readTimeout = 20_000
         return Calendar.Builder(transport, GsonFactory(), credential)
             .setApplicationName("ArenaFree")
             .build()
