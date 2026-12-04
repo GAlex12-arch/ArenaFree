@@ -1,6 +1,7 @@
 package ru.arena.free
 
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -52,6 +53,7 @@ import com.google.api.services.calendar.model.EventDateTime
 import com.google.api.services.calendar.model.FreeBusyRequest
 import com.google.api.services.calendar.model.FreeBusyRequestItem
 import kotlinx.coroutines.delay
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar as JCalendar
 import java.util.Date
@@ -103,6 +105,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Любая ошибка сохраняется в файл — на следующем запуске покажем её на экране
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                File(filesDir, "last_crash.txt").writeText(Log.getStackTraceString(error))
+            } catch (_: Exception) {
+            }
+            previousHandler?.uncaughtException(thread, error)
+        }
+
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
             .requestScopes(Scope(CALENDAR_SCOPE))
@@ -122,6 +134,14 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun BookingScreen() {
+        val crashState = remember {
+            mutableStateOf(
+                runCatching {
+                    File(filesDir, "last_crash.txt").takeIf { it.exists() }?.readText()
+                }.getOrNull()
+            )
+        }
+
         // Раз в минуту «тикаем», чтобы сетка дней обновлялась сама
         LaunchedEffect(Unit) {
             while (true) {
@@ -145,6 +165,26 @@ class MainActivity : ComponentActivity() {
         ) {
             Text("Arena Free", fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
+
+            crashState.value?.let { crash ->
+                Text(
+                    "Ошибка прошлого запуска:",
+                    color = Color(0xFFB00020),
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    crash.take(1200),
+                    color = Color(0xFFB00020),
+                    fontSize = 10.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = {
+                    runCatching { File(filesDir, "last_crash.txt").delete() }
+                    crashState.value = null
+                }) { Text("Убрать") }
+                Spacer(Modifier.height(16.dp))
+            }
 
             val account = accountState.value
             if (account == null) {
