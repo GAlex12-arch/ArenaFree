@@ -74,6 +74,9 @@ class MainActivity : ComponentActivity() {
     // час -> названия событий, попадающих в этот час
     private val busyHours = mutableStateOf<Map<Int, String>>(emptyMap())
 
+    // строки расписания выбранного дня: «18:00–19:00 — Название»
+    private val daySchedule = mutableStateOf<List<String>>(emptyList())
+
     private val nameState = mutableStateOf("")
     private val bookingTick = mutableStateOf(0L)
     private val errorState = mutableStateOf<String?>(null)
@@ -169,7 +172,7 @@ class MainActivity : ComponentActivity() {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("Arena Free", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("сборка v13", fontSize = 11.sp, color = Color(0xFF757575))
+            Text("сборка v14", fontSize = 11.sp, color = Color(0xFF757575))
             Spacer(Modifier.height(16.dp))
 
             crashState.value?.let { crash ->
@@ -282,7 +285,6 @@ class MainActivity : ComponentActivity() {
                 ) {
                     for (day in week) {
                         val busy = busyMap[day.startOfDay]
-                        val free = busy == false
                         val selected = selectedDay.value == day.startOfDay
                         Box(
                             modifier = Modifier
@@ -299,13 +301,15 @@ class MainActivity : ComponentActivity() {
                                     1.dp,
                                     if (busy == true) Color(0xFFE53935) else Color(0xFF9E9E9E)
                                 )
-                                .clickable(enabled = free) { selectedDay.value = day.startOfDay },
+                                // Теперь нажимаются ВСЕ дни — и красные тоже:
+                                // в красном откроется расписание с названиями мероприятий
+                                .clickable { selectedDay.value = day.startOfDay },
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(day.label, fontSize = 11.sp)
                                 Text(
-                                    if (busy == true) "занято" else if (free) "свободно" else "…",
+                                    if (busy == true) "занято" else if (busy == false) "свободно" else "…",
                                     fontSize = 10.sp
                                 )
                             }
@@ -327,6 +331,16 @@ class MainActivity : ComponentActivity() {
         // При выборе дня подгружаем события и считаем занятые часы
         LaunchedEffect(day, bookingTick.value) {
             loadBusyHours(account, day)
+        }
+
+        // Расписание дня: время и названия мероприятий
+        val schedule = daySchedule.value
+        if (schedule.isNotEmpty()) {
+            Text("События дня:", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            for (line in schedule) {
+                Text(line, fontSize = 13.sp, modifier = Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(12.dp))
         }
 
         OutlinedTextField(
@@ -516,9 +530,13 @@ class MainActivity : ComponentActivity() {
         calendarCall(account, "Не удалось загрузить расписание") { calendar ->
             val dayEnd = day + TimeUnit.DAYS.toMillis(1)
             val ids = usableCalendarIds(calendar)
+            val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
             // час -> список названий событий этого часа
             val byHour = mutableMapOf<Int, MutableList<String>>()
+            // все события дня: (начало, конец, название) для расписания
+            val dayEvents = mutableListOf<Triple<Long, Long, String>>()
+
             for (id in ids) {
                 val events = try {
                     calendar.events().list(id)
@@ -540,6 +558,9 @@ class MainActivity : ComponentActivity() {
                         // Обычное событие со временем
                         val s = startDt.value
                         val e = event.end?.dateTime?.value ?: (s + 3600_000L)
+                        if (s < dayEnd && e > day) {
+                            dayEvents.add(Triple(maxOf(s, day), minOf(e, dayEnd), title))
+                        }
                         for (hour in 10..21) {
                             val hs = day + hour * 3600_000L
                             val he = hs + 3600_000L
@@ -552,6 +573,7 @@ class MainActivity : ComponentActivity() {
                         val dateVal = event.start?.date?.value ?: continue
                         val endVal = event.end?.date?.value ?: (dateVal + TimeUnit.DAYS.toMillis(1))
                         if (dateVal < dayEnd && endVal > day) {
+                            dayEvents.add(Triple(day, dayEnd, title))
                             for (hour in 10..21) {
                                 byHour.getOrPut(hour) { mutableListOf() }.add(title)
                             }
@@ -565,6 +587,14 @@ class MainActivity : ComponentActivity() {
                 hour to titles.distinct().joinToString(", ").let { if (it.length > 40) it.take(37) + "…" else it }
             }
             busyHours.value = result
+
+            // Расписание дня сортируем по времени начала
+            val schedule = dayEvents.sortedBy { it.first }.map { (s, e, title) ->
+                val allDay = s <= day && e >= dayEnd
+                if (allDay) "Весь день — $title"
+                else "${timeFmt.format(Date(s))}–${timeFmt.format(Date(e))} — $title"
+            }.distinct()
+            daySchedule.value = schedule
         }
     }
 
