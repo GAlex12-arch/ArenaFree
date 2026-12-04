@@ -44,6 +44,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
+import com.google.api.client.googleapis.json.GoogleJsonResponseException
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.api.client.json.gson.GsonFactory
 import com.google.api.client.util.DateTime
@@ -52,6 +53,7 @@ import com.google.api.services.calendar.model.Event
 import com.google.api.services.calendar.model.EventDateTime
 import com.google.api.services.calendar.model.FreeBusyRequest
 import com.google.api.services.calendar.model.FreeBusyRequestItem
+import com.google.api.services.calendar.model.FreeBusyResponse
 import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
@@ -166,7 +168,7 @@ class MainActivity : ComponentActivity() {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("Arena Free", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("сборка v8", fontSize = 11.sp, color = Color(0xFF757575))
+            Text("сборка v9", fontSize = 11.sp, color = Color(0xFF757575))
             Spacer(Modifier.height(16.dp))
 
             crashState.value?.let { crash ->
@@ -225,7 +227,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(8.dp))
                 }
 
-                // Отчёт об успешном обновлении
+                // Отчёт об успешном обновлении: видно, что запрос реально дошёл до Google
                 statusState.value?.let { message ->
                     Text(
                         message,
@@ -385,6 +387,7 @@ class MainActivity : ComponentActivity() {
     /** Единая обёртка: гоняет запрос в фоне, ошибки показывает на экране,
      *  а при требовании согласия — открывает экран Google и повторяет запрос. */
     private fun calendarCall(account: GoogleSignInAccount, tag: String, body: (Calendar) -> Unit) {
+        val context = this
         loading.value = true
         errorState.value = null
         Thread {
@@ -399,23 +402,44 @@ class MainActivity : ComponentActivity() {
                         "$tag: нужно повторно разрешить доступ к календарю — выйдите из приложения и войдите заново"
                 }
             } catch (e: Exception) {
-                val msg = e.localizedMessage ?: e.javaClass.simpleName
-                runOnUiThread { errorState.value = "$tag: $msg" }
+                runOnUiThread { errorState.value = "$tag: ${describe(e)}" }
             } finally {
                 loading.value = false
             }
         }.start()
     }
 
-    /** Список ID всех календарей, которые видны аккаунту
-     *  (основной + «Мероприятия Локомотив» + любые другие). */
-    private fun allCalendarIds(calendar: Calendar): List<String> {
-        val list = calendar.calendarList().list().execute().items ?: emptyList()
-        return list.mapNotNull { it.id }
+    /** Подробный текст ошибки: для ответов Google добавляем код и тело ответа. */
+    private fun describe(e: Exception): String {
+        return if (e is GoogleJsonResponseException) {
+            val detail = e.details?.message
+                ?: runCatching { e.content }.getOrNull()
+            "HTTP ${e.statusCode}: ${detail ?: e.message ?: e.javaClass.simpleName}"
+        } else {
+            e.localizedMessage ?: e.javaClass.simpleName
+        }
     }
 
     private fun refreshBusyDays(account: GoogleSignInAccount) {
         calendarCall(account, "Не удалось загрузить занятость") { calendar ->
+            // 1. Спрашиваем список всех календарей аккаунта
+            val allCalendars = calendar.calendarList().list().execute().items ?: emptyList()
+            // Берём только те, где у нас права владельца или редактора —
+            // чужие подписки и системные календари freebusy может отвергнуть
+            val usable = allCalendars.filter {
+                it.accessRole == "owner" || it.accessRole == "writer"
+            }
+            val ids = usable.map { it.id }
+
+            if (ids.isEmpty()) {
+                runOnUiThread {
+                    statusState.value = "Не найдено ни одного календаря с правами на запись — проверьте аккаунт"
+                }
+                daysBusy.value = nextDays(HORIZON_DAYS).associate { it.startOfDay to false }
+                return@calendarCall
+            }
+
+            // 2. Границы окна: сегодня + 365 дней
             val cal = JCalendar.getInstance()
             cal.set(JCalendar.HOUR_OF_DAY, 0)
             cal.set(JCalendar.MINUTE, 0)
@@ -425,35 +449,62 @@ class MainActivity : ComponentActivity() {
             cal.add(JCalendar.DAY_OF_YEAR, HORIZON_DAYS)
             val to = cal.timeInMillis
 
-            // Занятость считаем по ВСЕМ календарям аккаунта, не только по primary
-            val ids = allCalendarIds(calendar)
-            val request = FreeBusyRequest()
-                .setTimeMin(DateTime(from))
-                .setTimeMax(DateTime(to))
-                .setItems(ids.map { FreeBusyRequestItem().setId(it) })
-            val response = calendar.freebusy().query(request).execute()
+            val busyList = mutableListOf<FreeBusyResponse.Busy>()
+            var skipped = 0
+            var batchFailed = false
 
-            // Объединяем интервалы занятости со всех календарей
-            val allBusy = mutableListOf<com.google.api.services.calendar.model.TimePeriod>()
-            for (id in ids) {
-                val periods = response.calendars?.get(id)?.busy ?: emptyList()
-                allBusy.addAll(periods)
+            // 3. Пытаемся одним пакетом по всем календарям
+            try {
+                val request = FreeBusyRequest()
+                    .setTimeMin(DateTime(from))
+                    .setTimeMax(DateTime(to))
+                    .setItems(ids.map { FreeBusyRequestItem().setId(it) })
+                val response = calendar.freebusy().query(request).execute()
+                response.calendars?.forEach { (_, calendarInfo) ->
+                    busyList.addAll(calendarInfo.busy ?: emptyList())
+                }
+            } catch (e: Exception) {
+                // 4. Пакет не прошёл — опрашиваем календари по одному,
+                // сбойные пропускаем и всё равно показываем занятость по остальным
+                batchFailed = true
+                for (id in ids) {
+                    try {
+                        val req = FreeBusyRequest()
+                            .setTimeMin(DateTime(from))
+                            .setTimeMax(DateTime(to))
+                            .setItems(listOf(FreeBusyRequestItem().setId(id)))
+                        val resp = calendar.freebusy().query(req).execute()
+                        resp.calendars?.forEach { (_, calendarInfo) ->
+                            busyList.addAll(calendarInfo.busy ?: emptyList())
+                        }
+                    } catch (_: Exception) {
+                        skipped++
+                    }
+                }
             }
 
+            // 5. Сопоставляем интервалы с днями
             val map = mutableMapOf<Long, Boolean>()
             for (cell in nextDays(HORIZON_DAYS)) {
                 val dayStart = cell.startOfDay
                 val dayEnd = dayStart + TimeUnit.DAYS.toMillis(1)
-                map[dayStart] = allBusy.any { interval ->
+                map[dayStart] = busyList.any { interval ->
                     val s = interval.start?.value ?: 0L
                     val e = interval.end?.value ?: 0L
                     s < dayEnd && e > dayStart
                 }
             }
             val busyDays = map.values.count { it }
+
             runOnUiThread {
-                statusState.value =
-                    "Занятость загружена: календарей: ${ids.size}, интервалов от Google: ${allBusy.size}, занятых дней: $busyDays"
+                statusState.value = buildString {
+                    append("Занятость загружена: календарей учтено: ${ids.size}")
+                    if (skipped > 0) append(", пропущено: $skipped")
+                    append(", интервалов: ${busyList.size}, занятых дней: $busyDays")
+                    if (batchFailed) {
+                        append(" (пакетный запрос не прошёл — опросили по одному)")
+                    }
+                }
             }
             daysBusy.value = map
         }
@@ -462,10 +513,15 @@ class MainActivity : ComponentActivity() {
     private fun loadBusyHours(account: GoogleSignInAccount, day: Long) {
         calendarCall(account, "Не удалось загрузить расписание") { calendar ->
             val dayEnd = day + TimeUnit.DAYS.toMillis(1)
-            val busy = mutableSetOf<Int>()
 
-            // Смотрим события во всех календарях аккаунта
-            for (id in allCalendarIds(calendar)) {
+            // Ищем события во всех календарях, где у нас есть права
+            val allCalendars = calendar.calendarList().list().execute().items ?: emptyList()
+            val ids = allCalendars
+                .filter { it.accessRole == "owner" || it.accessRole == "writer" }
+                .map { it.id }
+
+            val busy = mutableSetOf<Int>()
+            for (id in ids) {
                 val events = try {
                     calendar.events().list(id)
                         .setTimeMin(DateTime(day))
@@ -475,7 +531,7 @@ class MainActivity : ComponentActivity() {
                         .execute()
                         .items ?: emptyList()
                 } catch (_: Exception) {
-                    continue // недоступный календарь пропускаем, не роняя всё
+                    emptyList() // сбойный календарь не мешает остальным
                 }
                 for (event in events) {
                     val s = event.start?.dateTime?.value ?: continue
