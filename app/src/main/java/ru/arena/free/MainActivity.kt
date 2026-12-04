@@ -1,4 +1,5 @@
 package ru.arena.free
+
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -28,13 +29,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInClient
@@ -50,10 +51,7 @@ import com.google.api.services.calendar.model.Event
 import com.google.api.services.calendar.model.EventDateTime
 import com.google.api.services.calendar.model.FreeBusyRequest
 import com.google.api.services.calendar.model.FreeBusyRequestItem
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar as JCalendar
 import java.util.Date
@@ -72,8 +70,12 @@ class MainActivity : ComponentActivity() {
     private val busyHours = mutableStateOf<Set<Int>>(emptySet())
     private val nameState = mutableStateOf("")
     private val bookingTick = mutableStateOf(0L)
+    private val errorState = mutableStateOf<String?>(null)
 
     private lateinit var signInClient: GoogleSignInClient
+
+    // Действие, которое повторяем после согласия пользователя
+    private var pendingAfterConsent: (() -> Unit)? = null
 
     private val signInLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -88,6 +90,14 @@ class MainActivity : ComponentActivity() {
             accountState.value = null
             Toast.makeText(this, "Ошибка входа: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private val consentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        val action = pendingAfterConsent
+        pendingAfterConsent = null
+        action?.invoke()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -154,7 +164,21 @@ class MainActivity : ComponentActivity() {
                         accountState.value = null
                         daysBusy.value = emptyMap()
                         selectedDay.value = null
+                        errorState.value = null
                     }) { Text("Выйти") }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Ошибка висит на экране, пока не исчезнет — её невозможно пропустить
+                errorState.value?.let { message ->
+                    Text(
+                        message,
+                        color = Color(0xFFB00020),
+                        fontSize = 13.sp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
 
                 val tick = bookingTick.value
@@ -226,7 +250,6 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun DayEditor(account: GoogleSignInAccount, day: Long) {
-        val scope = rememberCoroutineScope()
         val dayFmt = SimpleDateFormat("d MMMM (EEEE)", Locale.getDefault())
 
         Text(dayFmt.format(Date(day)), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -255,7 +278,7 @@ class MainActivity : ComponentActivity() {
                         containerColor = if (isBusy) Color(0x55E53935)
                         else MaterialTheme.colorScheme.primary
                     ),
-                    onClick = { scope.launch { book(account, day, hour) } },
+                    onClick = { book(account, day, hour) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (isBusy) "$hour:00 — занято" else "$hour:00 — забронировать")
@@ -282,141 +305,126 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun buildCalendar(context: android.content.Context, account: GoogleSignInAccount): Calendar {
-        val credential = GoogleAccountCredential.usingOAuth2(context, listOf(CALENDAR_SCOPE))
-        credential.selectedAccount = account.account
-        return Calendar.Builder(NetHttpTransport(), GsonFactory(), credential)
+    private fun buildCalendar(account: GoogleSignInAccount): Calendar {
+        val acc = account.account
+            ?: throw IllegalStateException("Google-аккаунт не привязан — выйдите из приложения и войдите заново")
+        val credential = GoogleAccountCredential.usingOAuth2(this, listOf(CALENDAR_SCOPE))
+        credential.selectedAccount = acc
+        val transport = NetHttpTransport.Builder()
+            .setConnectTimeout(20_000)
+            .setReadTimeout(20_000)
+            .build()
+        return Calendar.Builder(transport, GsonFactory(), credential)
             .setApplicationName("ArenaFree")
             .build()
     }
 
-    private fun refreshBusyDays(account: GoogleSignInAccount) {
-        loading.value = true
+    /** Единая обёртка: гоняет запрос в фоне, ошибки показывает на экране,
+     *  а при требовании согласия — открывает экран Google и повторяет запрос. */
+    private fun calendarCall(account: GoogleSignInAccount, tag: String, body: (Calendar) -> Unit) {
         val context = this
+        loading.value = true
+        errorState.value = null
         Thread {
             try {
-                val calendar = buildCalendar(context, account)
-                val cal = JCalendar.getInstance()
-                cal.set(JCalendar.HOUR_OF_DAY, 0)
-                cal.set(JCalendar.MINUTE, 0)
-                cal.set(JCalendar.SECOND, 0)
-                cal.set(JCalendar.MILLISECOND, 0)
-                val from = cal.timeInMillis
-                cal.add(JCalendar.DAY_OF_YEAR, 14)
-                val to = cal.timeInMillis
-
-                val request = FreeBusyRequest()
-                    .setTimeMin(DateTime(from))
-                    .setTimeMax(DateTime(to))
-                    .setItems(listOf(FreeBusyRequestItem().setId("primary")))
-                val response = calendar.freebusy().query(request).execute()
-
-                val busyList = response.calendars?.get("primary")?.busy ?: emptyList()
-                val map = mutableMapOf<Long, Boolean>()
-                for (cell in nextDays(14)) {
-                    val dayStart = cell.startOfDay
-                    val dayEnd = dayStart + TimeUnit.DAYS.toMillis(1)
-                    map[dayStart] = busyList.any { interval ->
-                        val s = interval.start?.value ?: 0L
-                        val e = interval.end?.value ?: 0L
-                        s < dayEnd && e > dayStart
-                    }
-                }
-                daysBusy.value = map
-            } catch (e: Exception) {
+                body(buildCalendar(account))
+            } catch (e: UserRecoverableAuthException) {
                 runOnUiThread {
-                    Toast.makeText(
-                        context,
-                        "Не удалось загрузить занятость: ${e.localizedMessage}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    pendingAfterConsent = { calendarCall(account, tag, body) }
+                    consentLauncher.launch(e.intent)
                 }
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: e.javaClass.simpleName
+                runOnUiThread { errorState.value = "$tag: $msg" }
             } finally {
                 loading.value = false
             }
         }.start()
+    }
+
+    private fun refreshBusyDays(account: GoogleSignInAccount) {
+        calendarCall(account, "Не удалось загрузить занятость") { calendar ->
+            val cal = JCalendar.getInstance()
+            cal.set(JCalendar.HOUR_OF_DAY, 0)
+            cal.set(JCalendar.MINUTE, 0)
+            cal.set(JCalendar.SECOND, 0)
+            cal.set(JCalendar.MILLISECOND, 0)
+            val from = cal.timeInMillis
+            cal.add(JCalendar.DAY_OF_YEAR, 14)
+            val to = cal.timeInMillis
+
+            val request = FreeBusyRequest()
+                .setTimeMin(DateTime(from))
+                .setTimeMax(DateTime(to))
+                .setItems(listOf(FreeBusyRequestItem().setId("primary")))
+            val response = calendar.freebusy().query(request).execute()
+
+            val busyList = response.calendars?.get("primary")?.busy ?: emptyList()
+            val map = mutableMapOf<Long, Boolean>()
+            for (cell in nextDays(14)) {
+                val dayStart = cell.startOfDay
+                val dayEnd = dayStart + TimeUnit.DAYS.toMillis(1)
+                map[dayStart] = busyList.any { interval ->
+                    val s = interval.start?.value ?: 0L
+                    val e = interval.end?.value ?: 0L
+                    s < dayEnd && e > dayStart
+                }
+            }
+            daysBusy.value = map
+        }
     }
 
     private fun loadBusyHours(account: GoogleSignInAccount, day: Long) {
-        loading.value = true
-        val context = this
-        Thread {
-            try {
-                val calendar = buildCalendar(context, account)
-                val dayEnd = day + TimeUnit.DAYS.toMillis(1)
-                val events = calendar.events().list("primary")
-                    .setTimeMin(DateTime(day))
-                    .setTimeMax(DateTime(dayEnd))
-                    .setSingleEvents(true)
-                    .setOrderBy("startTime")
-                    .execute()
-                    .items ?: emptyList()
+        calendarCall(account, "Не удалось загрузить расписание") { calendar ->
+            val dayEnd = day + TimeUnit.DAYS.toMillis(1)
+            val events = calendar.events().list("primary")
+                .setTimeMin(DateTime(day))
+                .setTimeMax(DateTime(dayEnd))
+                .setSingleEvents(true)
+                .setOrderBy("startTime")
+                .execute()
+                .items ?: emptyList()
 
-                val busy = mutableSetOf<Int>()
-                for (event in events) {
-                    val s = event.start?.dateTime?.value ?: continue
-                    val e = event.end?.dateTime?.value ?: continue
-                    for (hour in 10..21) {
-                        val hs = day + hour * 3600_000L
-                        val he = hs + 3600_000L
-                        if (s < he && e > hs) busy.add(hour)
-                    }
+            val busy = mutableSetOf<Int>()
+            for (event in events) {
+                val s = event.start?.dateTime?.value ?: continue
+                val e = event.end?.dateTime?.value ?: continue
+                for (hour in 10..21) {
+                    val hs = day + hour * 3600_000L
+                    val he = hs + 3600_000L
+                    if (s < he && e > hs) busy.add(hour)
                 }
-                busyHours.value = busy
-            } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(
-                        context,
-                        "Не удалось загрузить расписание: ${e.localizedMessage}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            } finally {
-                loading.value = false
             }
-        }.start()
+            busyHours.value = busy
+        }
     }
 
-    private suspend fun book(account: GoogleSignInAccount, day: Long, hour: Int) {
-        val context = this
-        loading.value = true
-        try {
-            val name = nameState.value.trim()
-            val start = day + hour * 3600_000L
-            val end = start + 3600_000L
-            val tz = TimeZone.getDefault().id
+    private fun book(account: GoogleSignInAccount, day: Long, hour: Int) {
+        val name = nameState.value.trim()
+        if (name.isBlank()) return
+        val start = day + hour * 3600_000L
+        val end = start + 3600_000L
+        val tz = TimeZone.getDefault().id
 
-            val calendar = withContext(Dispatchers.IO) { buildCalendar(context, account) }
+        calendarCall(account, "Не удалось забронировать") { calendar ->
             val event = Event()
                 .setSummary("Бронирование: $name")
                 .setStart(EventDateTime().setDateTime(DateTime(start)).setTimeZone(tz))
                 .setEnd(EventDateTime().setDateTime(DateTime(end)).setTimeZone(tz))
-            withContext(Dispatchers.IO) {
-                calendar.events().insert("primary", event).execute()
-            }
+            calendar.events().insert("primary", event).execute()
 
-            Toast.makeText(
-                context,
-                "Забронировано! $name, " + SimpleDateFormat(
-                    "d MMM HH:00",
-                    Locale.getDefault()
-                ).format(Date(start)),
-                Toast.LENGTH_LONG
-            ).show()
-
-            busyHours.value = busyHours.value + hour
-            loadBusyHours(account, day)
-            refreshBusyDays(account)
-        } catch (e: Exception) {
-            withContext(Dispatchers.Main) {
+            runOnUiThread {
                 Toast.makeText(
-                    context,
-                    "Не удалось забронировать: ${e.localizedMessage}",
+                    this,
+                    "Забронировано! $name, " + SimpleDateFormat(
+                        "d MMM HH:00",
+                        Locale.getDefault()
+                    ).format(Date(start)),
                     Toast.LENGTH_LONG
                 ).show()
             }
-        } finally {
-            loading.value = false
+            busyHours.value = busyHours.value + hour
+            refreshBusyDays(account)
         }
     }
 }
